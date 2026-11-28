@@ -1,3 +1,19 @@
+## 2026-11-28 — Rebuilt and republished (physical-mouse right-click round)
+
+| | |
+|---|---|
+| APK | `photocraft-0.23.1-arm64-v8a-20261128.apk` — sha256 `994260e3837569448a6532ed4ab0ed0cc56f4c121f2cd9a1529e43beb401609b` (built 2026-11-28, locally signed) |
+| Upstream pin | `327c4cc82e737a3e0af7c147a477126d77525495` (upstream `0.20.1`) — was `2df9f8077` (`0.19.0`) |
+| Package | `ai.storyteller.photocraft` — versionName `0.20.1`, minSdk 26, targetSdk 35 |
+| ABI | `arm64-v8a` only |
+| ELF page alignment | `0x4000` (16 KB) — Android 16 compatible |
+
+### Changed
+- Rebuilt and republished so the current binary is easy to identify by date. No upstream
+  version change and no port source change: this APK is byte-identical to the previous build
+  and carries the same code, including the physical-mouse fix (an external mouse's right
+  button is a real secondary click; long-press-to-menu no longer applies to a mouse).
+
 ## 0.23.1 (2026-11-18) — shared winit fix: physical mouse right button
 
 - **Physical mouse: right button is a real secondary click; long-press-to-context-menu no longer

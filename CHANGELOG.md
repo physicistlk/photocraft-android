@@ -1,3 +1,45 @@
+## 2026-12-27 — Upstream 0.24.6
+
+| | |
+|---|---|
+| APK | `photocraft-0.24.6-arm64-v8a-20261227.apk` — 93.1 MiB — sha256 `6a13bc57afd272e425b91ee7a0b85b837a45eaa7ca73c8e4dc46fa3e5f3fca8d` (built 2026-12-29, locally signed) |
+| Upstream pin | `3d66f4ef4448acd3ff969884df052d4b8cacf2f7` — tag `v0.24.6` (was `0.23.1`) |
+| Package | `ai.storyteller.photocraft` — versionName `0.24.6`, versionCode `16783366`, minSdk 26, targetSdk 35 |
+| ABI | `arm64-v8a` only |
+| ELF page alignment | `0x4000` (16 KB) — Android 16 compatible |
+
+### Changed
+- Re-ported to upstream `0.24.6`. The patch is 3 files (`Cargo.toml`, `Cargo.lock`,
+  `crates/ui-egui/Cargo.toml`): `winit` resolves from `vendor/winit`, `rfd` from `vendor/rfd`, and
+  `crates/ui-egui/Cargo.toml` gates `eframe`'s `accesskit` feature and `craft`'s `platform-trash`
+  feature off Android (`platform-trash` pulls the `trash` crate, which has no Android backend; the
+  port leaves `Services::trash` unset).
+- **Shell reworked for the 0.24.6 host `Files` service.** Every file dialog now goes through
+  `craft::host::Files` (`Services::files`), whose `pick` returns a ticket and whose `take_answer`
+  yields the answer on a later frame. `src/files.rs` adds `AndroidFiles` over the in-app picker:
+  `pick` queues the dialog, `take_answer` collects `Picked::Paths` / `Picked::Saved` (a Save answer
+  carries the chosen path and no bytes; the app writes through `Services::write`), `save` writes the
+  bytes it was handed atomically, `last_folder` remembers the folder per purpose, and `forget`
+  cancels. `src/file_picker.rs` was rewritten to a thread-local receiver model
+  (`request_in` / `draw` / `cancel`), keeping `EXT_DIR`, `media_dir`, `fonts_dir`, `register_fonts`,
+  the roots, the tips, the folder dialog and multi-select.
+- **`Services` rebuilt for 0.24.6.** Preferences now use `craft::settings::SettingsStore` opened with
+  `photocraft_engine::prefs::store_options(Some(data_dir))` under `Services::settings`; the shell
+  calls `PhotocraftApp::setup_window` and `PhotocraftApp::with_context`, keeps `background_jobs =
+  true`, forwards `on_exit` (tool memory, placements, `at_exit`) through the wrapper and ends the
+  process after `run_native` returns (a `ViewportCommand::Close` ends the eframe loop without ending
+  the Android process).
+- `apps/photocraft-android/src/file_picker.rs` `register_fonts`: the new font catalog scans no
+  Android folders (`Os::None` on Android), so the shell now walks `/system/fonts`, `/product/fonts`,
+  `/system_ext/fonts`, `/vendor/fonts` and the app's `Fonts` folder and adds each font file to
+  `photocraft_text::fonts::installed_catalog()` via `craft-font-catalog`'s `Catalog::add_file`
+  (`Source::System` / `Source::App`).
+- Added `vendor/rfd/`: craft's new `dialogs` feature pulls `craft-dialogs`, which depends on
+  `rfd` 0.17.2 — a crate with no Android backend (`backend.rs` compiles no module for the target).
+  `vendor/rfd` is 0.17.2 plus one `#[cfg(target_os = "android")]` backend whose dialogs answer
+  "cancelled" (the app draws its own picker), wired through `[patch.crates-io] rfd = { path =
+  "vendor/rfd" }`.
+
 ## 2026-11-28 — Rebuilt and republished (physical-mouse right-click round)
 
 | | |

@@ -1,12 +1,45 @@
 # Port notes — PhotoCraft on Android
 
 Upstream: [`storytold/photocraft`](https://github.com/storytold/photocraft) @
-`8a87a457a` (v0.18.0)
-Published APK: `photocraft-0.7.0-arm64-v8a-fonts-keys.apk` (the v0.1.1 release, built from v0.7.0)
+`3d66f4ef4448acd3ff969884df052d4b8cacf2f7` (v0.24.6)
+Published APK: `photocraft-0.24.6-arm64-v8a-20261227.apk` (built 2026-12-29)
 
 This is the edit log for the port: what was wrong, why, what changed, and how far the change was
 checked. Each fix below was found by running the app on an Android tablet and observing the failure,
 not by reading the code and guessing.
+
+## 2026-12-27 — Upstream 0.24.6: host `Files` service, trash and rfd on Android
+
+0.24.6 moves every file dialog and preference file behind the craft host seams:
+
+- **`craft::host::Files` (`Services::files`).** `pick` returns a ticket and `take_answer` hands back
+  the answer on a later frame. `apps/photocraft-android/src/files.rs` adds `AndroidFiles` over the
+  in-app picker: `pick` queues the dialog, `take_answer` collects `Picked::Paths` / `Picked::Saved`
+  (a Save answer carries the chosen path and no bytes; PhotoCraft then writes through
+  `Services::write`), `save` writes the bytes it was handed atomically, `last_folder` remembers the
+  folder per purpose, and `forget` cancels. `src/file_picker.rs` was rewritten to a thread-local
+  receiver model (`request_in` / `draw` / `cancel`), keeping `EXT_DIR`, `media_dir`, `fonts_dir`,
+  `register_fonts`, the roots, the tips, the folder dialog and multi-select.
+- **Preferences (`Services::settings`).** The old `load_prefs`/`save_prefs` callbacks are gone;
+  the shell opens `craft::settings::SettingsStore::open_with(photocraft_engine::prefs::store_options(Some(data_dir)))`
+  so the existing `preferences.json` migrates on first run and the app's frame loop persists it.
+- **Shell wiring.** `PhotocraftApp::setup_window` installs the craft runtime before
+  `PhotocraftApp::with_context` constructs the app (`Box<PhotocraftApp>`); the wrapper forwards
+  `logic`, `raw_input_hook`, `ui`, `on_exit` (tool memory, placements, `at_exit`) and `save`.
+  Close is no longer `Services::quit`: `ViewportCommand::Close` ends the eframe loop and
+  `save_and_destroy()` runs `on_exit`, so `android_main` flushes the log and calls
+  `std::process::exit(0)` once `run_native` returns — otherwise the native thread ends while the
+  Activity lives on and the app cannot be reopened.
+- **Fonts.** `register_fonts` now walks `/system/fonts`, `/product/fonts`, `/system_ext/fonts`,
+  `/vendor/fonts` and the app's `Fonts` folder and adds each file to
+  `photocraft_text::fonts::installed_catalog()` via `craft-font-catalog` (`Source::System` /
+  `Source::App`), because the new catalog scans no Android folders (`Os::None`).
+- **Build fixes.** `crates/ui-egui` now depends on the `craft` facade with `dialogs` (which pulls
+  `craft-dialogs` → `rfd` 0.17.2) and `platform-trash` (which pulls `trash` 5.4). Neither builds for
+  `aarch64-linux-android`: `rfd`'s `backend.rs` compiles no module for Android, and `trash`'s
+  `platform` module is cfg'd out on Android. The patch gates `platform-trash` off Android (the port
+  leaves `Services::trash` unset) and ships `vendor/rfd` (0.17.2 plus an Android backend that answers
+  "cancelled"), wired through `[patch.crates-io] rfd = { path = "vendor/rfd" }` in `Cargo.toml`.
 
 ## 2026-10-31 — Crash recovery shipped (`recovery_services`, LTO off)
 
@@ -299,8 +332,9 @@ launcher shows a name.
 
 | File | Change | Why |
 |---|---|---|
-| `crates/ui-egui/Cargo.toml` | `eframe` declared twice, `accesskit` gated to non-Android | the feature combination is a compile error on the NativeActivity backend (§2) |
-| `crates/text/src/fonts.rs` | Android font directories + `set_extra_font_dirs` | the Linux branch finds nothing on a tablet, and the app had no way to add a font (§6) |
+| `Cargo.toml` | `winit` and `rfd` resolve from `vendor/winit` and `vendor/rfd` | the stock crates have no Android backend (or need the patched Android event source) |
+| `Cargo.lock` | the path packages and the new port crate | follows from the manifest changes |
+| `crates/ui-egui/Cargo.toml` | `eframe` declared twice (`accesskit` gated to non-Android); `craft`'s `platform-trash` gated off Android | `accesskit` is a compile error on the NativeActivity backend (§2); `trash` has no Android backend |
 
 Everything else lives in `apps/photocraft-android/` and touches no upstream file.
 

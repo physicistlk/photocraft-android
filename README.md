@@ -6,12 +6,12 @@ and egui interface, packaged as a NativeActivity APK for sideloading on arm64 de
 | | |
 |---|---|
 | Upstream project | [`storytold/photocraft`](https://github.com/storytold/photocraft) — Apache-2.0 OR MIT |
-| Pinned commit | `45066c482` (upstream version `0.23.1`) |
+| Pinned commit | `3d66f4ef4448acd3ff969884df052d4b8cacf2f7` (upstream version `0.24.6`) |
 | Android package | `ai.storyteller.photocraft` |
-| Published APK | `photocraft-0.23.1-arm64-v8a-20261128.apk` — 39.1 MiB, arm64-v8a, signed (2026-11-28) |
-| APK sha256 | `994260e3837569448a6532ed4ab0ed0cc56f4c121f2cd9a1529e43beb401609b` |
-| Upstream files changed | 4 files — see [`patches/`](patches/) |
-| New port crate | `apps/photocraft-android/` — 2045 lines of Rust plus resources |
+| Published APK | `photocraft-0.24.6-arm64-v8a-20261227.apk` — 93.1 MiB, arm64-v8a, signed (2026-12-27) |
+| APK sha256 | `6a13bc57afd272e425b91ee7a0b85b837a45eaa7ca73c8e4dc46fa3e5f3fca8d` |
+| Upstream files changed | 3 files: `Cargo.toml` (vendored `winit`/`rfd` paths), `Cargo.lock`, and `crates/ui-egui/Cargo.toml` (Android gating of `accesskit` and `platform-trash`) — see [`patches/`](patches/); `vendor/winit/` and `vendor/rfd/` are shipped as directories, not in the patch |
+| New port crate | `apps/photocraft-android/` — 2490 lines of Rust plus resources |
 
 ## What this repository is
 
@@ -37,7 +37,7 @@ JDK 21, and `cargo install cargo-apk`.
 ```bash
 git clone https://github.com/storytold/photocraft.git
 cd photocraft
-git fetch --depth 1 origin 45066c482
+git fetch --depth 1 origin 3d66f4ef444
 git checkout FETCH_HEAD                        # the exact commit this port targets
 git apply -3 /path/to/0001-photocraft-android-port.patch
 cp -r /path/to/photocraft-android apps/             # the shell crate from this repository
@@ -57,7 +57,7 @@ on the `.so` inside the APK.
 ## Install
 
 ```bash
-adb install -r photocraft-0.7.0-arm64-v8a-fonts-keys.apk
+adb install -r photocraft-0.24.6-arm64-v8a-20261227.apk
 ```
 or copy the APK to the device and open it (installing from unknown sources must be allowed).
 
@@ -67,17 +67,17 @@ the in-app picker to reach files outside the app's own folders. Without it, Andr
 
 ## Verification status
 
-Everything below was checked on the machine this port was published from, in October 2026.
+Everything below was checked on the machine this port was published from, in December 2026.
 A tick means the check was *run*, not inferred; the wording says how far it goes.
 
 | Claim | How it was checked | Result |
 |---|---|---|
-| `patches/…patch` applies to a clean checkout of the pin | fresh `git init` + `git fetch --depth 1 origin 45066c482` + `git apply --check` | ✅ applies cleanly |
-| The assembled tree equals the tree the APK was built from | file-by-file SHA-256 (line endings normalised) over every patched file and every file of the port crate | ✅ 17 files identical, none differing |
-| The port crate compiles for Android | `cargo check -p photocraft-android --target aarch64-linux-android`, run in a tree assembled from scratch (fresh `git fetch` of the pin, patch applied, port crate copied in) | ✅ exit 0 (host `cargo check -p photocraft` stays green after the shared-crate patch) |
-| Modifier-key synthesis (Ctrl / Shift / Alt) | `cargo test -p photocraft-android` (host, pure logic) | ✅ 14/14 pass, including the cross-frame Shift case that *is* the bug |
-| The port crate's own tests | `cargo test -p photocraft-android` in the freshly assembled tree | ✅ 14/14 pass |
-| APK is signed and is the right artifact | `apksigner verify --verbose`, `aapt2 dump badging`, sha256 | ✅ v2/v3 signatures true, `native-code: 'arm64-v8a'`, package `ai.storyteller.photocraft` |
+| `patches/…patch` applies to a clean checkout of the pin | `git archive 3d66f4ef4448acd3ff969884df052d4b8cacf2f7` + `git apply --check` | ✅ applies cleanly |
+| The assembled tree equals the tree the APK was built from | pristine pin + patch + `apps/photocraft-android/` + `vendor/` compared with the build tree (patched files, port crate, vendored crates) | ✅ identical |
+| The port crate compiles for Android | `cargo apk build --release -p photocraft-android` in the build tree (`3d66f4ef` + patch + port crate + `vendor/`) | ✅ exit 0 |
+| Modifier-key synthesis (Ctrl / Shift / Alt) | `cargo test -p photocraft-android` (host, pure logic) | ✅ 20/20 pass, including the cross-frame Shift case that *is* the bug |
+| The port crate's own tests | `cargo test -p photocraft-android` in the build tree | ✅ 20/20 pass (includes the new `AndroidFiles` save tests) |
+| APK is signed and is the right artifact | `apksigner verify --verbose`, `aapt2 dump badging`, `zipalign -c -P 16 4`, sha256 | ✅ v2/v3 signatures true, `native-code: 'arm64-v8a'`, package `ai.storyteller.photocraft`, versionName `0.24.6`, versionCode `16783366`, 16 KB aligned |
 | Behaviour on real hardware | hand-testing on the porter's arm64 tablet | ⚠️ the fixes below were found and driven by that testing; each published binary is not individually re-verified here |
 
 **Before trusting the APK:** the source side is verified as listed above; runtime behaviour only as far

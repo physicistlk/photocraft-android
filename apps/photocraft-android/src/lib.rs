@@ -18,26 +18,48 @@
 //! module platform` — they have no Android backends at all.
 //!
 //! Those uses are confined to that crate's `services.rs`, and
-//! `photocraft_ui_egui::Services` is a plain struct of `Option` closures that
+//! `photocraft_ui_egui::Services` is a plain struct of `Option` values that
 //! derives `Default`. So the fix is not to patch the app but to build a
 //! platform that supplies what it can and omits the rest — which is exactly what
 //! `Services` was shaped for.
+//!
+//! # Which half of the seam this shell fills (0.24.6)
+//!
+//! PhotoCraft 0.24.6 reaches every file dialog through the host's
+//! [`craft::host::Files`] service (`Services::files`), with a ticket returned at
+//! once and the answer taken on a later frame. On the desktop that service wraps
+//! `rfd::FileDialog`, which has no Android backend. This shell supplies its own
+//! implementation (`src/files.rs`) over the in-app picker (`src/file_picker.rs`):
+//!
+//! - **Open / Save As / Choose Folder** — [`Files::pick`](craft::host::Files::pick)
+//!   opens the picker and answers `Picked::Paths` or `Picked::Saved { path, .. }`.
+//!   The app reads chosen files itself and, after a Save answer, writes through
+//!   `Services::write` / `Services::write_new`, which record the document's path.
+//! - **Preferences** — `Services::settings` points the framework's `SettingsStore`
+//!   at the app's own data directory (`preferences.json` is migrated on first
+//!   run by `photocraft_engine::prefs::store_options`); the app's own frame loop
+//!   saves it.
+//! - **Crash recovery** — `recovery_services(data_dir)` wires the `.pcraft`
+//!   autosave store in the private data directory, as the desktop does.
+//! - **Saves on a worker thread** — `Services::save_file` encodes and writes off
+//!   the event loop (`background_jobs = true`), so a large PSD cannot freeze the
+//!   window or invite Android's "app isn't responding" dialog.
 //!
 //! # What Android cannot do yet
 //!
 //! These are honest gaps, not oversights:
 //!
-//! - **No file dialogs.** `file_dialog` stays `None`, so Open… and Save As… do
-//!   nothing. Android needs the Storage Access Framework, i.e. a JNI bridge to
-//!   `Intent.ACTION_OPEN_DOCUMENT` plus `onActivityResult` plumbing. Any path
-//!   already reachable in the app's own data directory still works through
-//!   `write`/`export`/`import`.
+//! - **No system file dialogs.** Android's Storage Access Framework needs Java
+//!   to receive `onActivityResult`, and `android-activity` 0.6 does not expose
+//!   `startActivityForResult`. The port draws its own picker over the app's
+//!   private folder and shared storage (see `file_picker`).
 //! - **No clipboard image transfer.** `arboard` has no Android backend.
 //! - **No stylus pressure, tilt or rotation.** `crates/tablet` implements macOS
 //!   AppKit and Linux X11 XInput2 only, so `#[cfg]`s it to a no-op here and a
 //!   pen degrades to ordinary touch. Android does expose those values on
 //!   `MotionEvent`, so a backend is writable — but it does not exist yet.
-//! - **No crash recovery.** `recover`/`autosave` are unwired for now.
+//! - **No system trash.** `trash` has no Android backend; `Services::trash` is
+//!   left `None` and marking a raw for deletion moves nothing on disk.
 //!
 //! Editing itself is unaffected: document model, history, the 500+ command
 //! registry, the CPU compositor and the wgpu GPU canvas are all
@@ -48,12 +70,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use craft::window::desktop::{Desktop, DesktopKind};
+use craft::window::policy::{Decision, Frame};
 use photocraft_doc::Document;
 use photocraft_engine::Session;
-use photocraft_ui_egui::{ExportSettings, PhotocraftApp, Recoverable, Services};
+use photocraft_ui_egui::{ExportSettings, FileStamp, PhotocraftApp, Recoverable, Services};
 
 mod clipboard;
 mod file_picker;
+mod files;
 mod touch_scroll;
 mod intents;
 mod modifiers;
@@ -62,13 +87,9 @@ mod modifiers;
 /// service closure runs.
 ///
 /// `internal_data_path()` needs no runtime permission — it is the app's own
-/// sandbox — which is why preferences and exports land here rather than in
-/// shared storage.
+/// sandbox — which is why preferences, crash recovery and exports land here
+/// rather than in shared storage.
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-fn prefs_file() -> Option<PathBuf> {
-    DATA_DIR.get().map(|d| d.join("preferences.json"))
-}
 
 /// Mirrors the desktop shell's `export_options`
 /// (`apps/photocraft/src/services.rs`), so Export As behaves identically.
@@ -113,7 +134,49 @@ fn save_file(
     Ok(r.warnings)
 }
 
-/// The platform-neutral half of the desktop `services::native()`.
+/// Whether `a` and `b` reach the same file: the same device and inode on Unix, the same final path
+/// on Windows (where it holds the name's letter case as stored). False when either can't be read.
+///
+/// Copied from `apps/photocraft/src/services.rs` (the same helper the desktop shell passes as
+/// `Services::same_file`).
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Whether `a` and `b` name one entry in one folder: `same_file` finds they reach the same file
+/// in the same folder, and the folder doesn't list both names. Another spelling of a name on a
+/// file system that ignores letter case is the same entry; a hard link is another entry, which a
+/// save replaces while the first name keeps the old file. False when the folder can't be read.
+fn same_entry(a: &Path, b: &Path, same_file: impl Fn(&Path, &Path) -> bool) -> bool {
+    let folder = |p: &Path| p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+    if !same_file(a, b) || !same_file(&folder(a), &folder(b)) {
+        return false;
+    }
+    let (Some(x), Some(y)) = (a.file_name(), b.file_name()) else { return false };
+    if x == y {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(folder(a)) else { return false };
+    let listed: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    !(listed.iter().any(|n| n == x) && listed.iter().any(|n| n == y))
+}
+
+/// The platform-neutral half of the desktop `services::native()`, plus the file service and
+/// settings store the 0.24.6 shell needs.
 ///
 /// Everything omitted here is omitted deliberately — see the crate docs. The
 /// codecs are wired identically, so opening and exporting real files works.
@@ -156,8 +219,8 @@ fn recovery_services(dir: Option<PathBuf>) -> Services {
     }
 }
 
-fn android_services() -> Services {
-    Services {
+fn android_services(data_dir: &Path) -> Services {
+    let mut services = Services {
         import: Some(Box::new(
             |name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
                 photocraft_io::import_with_options(name, bytes, opts)
@@ -177,49 +240,37 @@ fn android_services() -> Services {
         // this when it is present and otherwise falls back to `export` + `write` *on the event
         // loop*, which is what produced the watchdog's "Force close" offer mid-save.
         save_file: Some(std::sync::Arc::new(save_file)),
+        // The host file service: the in-app picker replaces rfd's dialogs (src/files.rs).
+        files: Some(Arc::new(files::AndroidFiles::new())),
+        // The preferences store in the app's private folder; `store_options` migrates the old
+        // `preferences.json` on first run.
+        settings: Some(craft::settings::SettingsStore::open_with(photocraft_engine::prefs::store_options(Some(data_dir)))),
         write: Some(Box::new(|path: &str, bytes: &[u8]| {
             photocraft_format::atomic_write(Path::new(path), bytes).map_err(|e| e.to_string())
         })),
-        encode_png: Some(Box::new(|w, h, rgba| {
-            let img = photocraft_codecs::Image::from_u8(
-                w,
-                h,
-                photocraft_codecs::ChannelLayout::Rgba,
-                rgba.to_vec(),
-            )
-            .map_err(|e| e.to_string())?;
-            photocraft_codecs::encode(
-                &img,
-                photocraft_codecs::Format::Png,
-                &photocraft_codecs::EncodeOptions::default(),
-            )
-            .map_err(|e| e.to_string())
+        // A new file written by an export: never replace an entry that appeared since the picker
+        // answered (the desktop service publishes through the same function).
+        write_new: Some(Box::new(|path: &str, bytes: &[u8]| {
+            photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}"))
         })),
-        load_prefs: Some(Box::new(|| std::fs::read_to_string(prefs_file()?).ok())),
-        save_prefs: Some(Box::new(|text: &str| {
-            let path = prefs_file().ok_or("no data directory")?;
-            photocraft_format::atomic_write(&path, text.as_bytes()).map_err(|e| e.to_string())
+        // Save checks whether the file on disk changed since the last save.
+        file_stamp: Some(Box::new(|path: &str| {
+            // Follows a symlink, as Save writes through it to the file it points at.
+            let meta = std::fs::metadata(path).ok()?;
+            Some(FileStamp { len: meta.len(), modified: meta.modified().ok() })
         })),
-        // File ▸ Exit (and the OS's close request; also `app.quit`) all end up in
-        // `discard_ui::guard_window_close`, which — once nothing is unsaved — cancels the
-        // close and calls this. Leaving it `None`, as the first version of this port did,
-        // sends `ViewportCommand::Close` and ends nothing: egui-winit turns that into a
-        // plain `ViewportEvent::Close` and never touches winit's window API, which on
-        // Android is stubbed anyway. The app then hangs on a stale close request, dies on
-        // the next input, and cannot be reopened until it is cleared from Recents —
-        // because the native thread returns while the Activity lives on.
-        //
-        // Ending the process is what the desktop shell does on macOS, and what the
-        // VectorCraft port does. `on_exit` cannot run after a process exit, and
-        // PhotocraftApp has none; preferences are persisted by the `save_prefs` service as
-        // they change (`prefs_ui`), so nothing is lost by not going through `save`.
-        quit: Some(Box::new(|| {
-            log::info!("File > Exit: ending the process");
-            log::logger().flush();
-            std::process::exit(0);
-        })),
+        // Two names for one file (letter case, or the same entry spelled two ways).
+        same_file: Some(Box::new(|a: &str, b: &str| same_entry(Path::new(a), Path::new(b), same_file))),
         ..Default::default()
-    }
+    };
+    let recovery = recovery_services(Some(data_dir.to_path_buf()));
+    services.autosave = recovery.autosave;
+    services.autosave_results = recovery.autosave_results;
+    services.flush_autosaves = recovery.flush_autosaves;
+    services.discard_autosave = recovery.discard_autosave;
+    services.recover = recovery.recover;
+    services.adopt_autosave = recovery.adopt_autosave;
+    services
 }
 
 /// A minimal file logger, so a sideloaded APK leaves a readable trace.
@@ -309,21 +360,28 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
         "PhotoCraft",
         options,
         Box::new(|cc| {
-            let shared = file_picker::channel();
-            let mut services = android_services();
-            let recovery = recovery_services(Some(data_dir.clone()));
-            services.autosave = recovery.autosave;
-            services.autosave_results = recovery.autosave_results;
-            services.flush_autosaves = recovery.flush_autosaves;
-            services.discard_autosave = recovery.discard_autosave;
-            services.recover = recovery.recover;
-            services.adopt_autosave = recovery.adopt_autosave;
-            // Without this, `ask_file` returns CANCELLED and Open/Save do nothing.
-            let for_dialog = shared.clone();
-            services.file_dialog = Some(Box::new(move |request, _parent, reply| {
-                file_picker::request(&for_dialog, request, reply);
-            }));
-            let mut app = PhotocraftApp::new(Session::new(), services);
+            let mut services = android_services(&data_dir);
+
+            // The one install of the craft runtime must see every pass from the first (R71); the
+            // app then runs on that context. Android has no desktop frame, so the platform frame
+            // is `Native` (the app's own title bar is not drawn here, as on Linux without
+            // integration); `DesktopKind::Other` is the non-Linux default in
+            // `window_policy::decide_for`.
+            PhotocraftApp::setup_window(
+                &cc.egui_ctx,
+                Default::default(),
+                Decision {
+                    frame: Frame::Native,
+                    overridden: None,
+                    desktop: Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None },
+                },
+                Some(&data_dir),
+            );
+            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), Session::new(), services);
+            // The shared suite theme folder (`open_suite`) is a desktop convention: on Android
+            // `dirs::config_local_dir` has no meaningful folder, so the app keeps its in-memory
+            // suite and the default theme.
+            //
             // Long commands and file opens as background jobs with progress and Cancel (#210).
             //
             // The desktop turns this on and the default is OFF — "tests and scripts rely on" the
@@ -341,28 +399,41 @@ pub fn android_main(app: winit::platform::android::activity::AndroidApp) {
             } else {
                 log::warn!("no wgpu render state; the canvas will composite on the CPU");
             }
-            Ok(Box::new(Shell { inner: app, modifiers: modifiers::Tracked::default(), touch: touch_scroll::TouchScroll::default(), pending_launch: intents::launch(), shared }))
+            Ok(Box::new(Shell { inner: app, modifiers: modifiers::Tracked::default(), touch: touch_scroll::TouchScroll::default(), pending_launch: intents::launch() }))
         }),
     );
 
     match result {
-        Ok(()) => log::info!("PhotoCraft exited normally"),
+        Ok(()) => {
+            log::info!("PhotoCraft closed; ending the process");
+            log::logger().flush();
+            // The native thread returning leaves the Activity (and the process) alive: the
+            // window is gone but the Android process keeps running with no UI, so the app cannot
+            // be reopened until it is cleared from Recents. The previous port ended the process
+            // from its `Services::quit`; 0.24.6 routes every close through
+            // `ViewportCommand::Close` → eframe's `save_and_destroy()` (which runs `on_exit`)
+            // → `event_loop.exit()` → `run_native` returning `Ok(())`, so this is the one place
+            // left to end it. `android-activity` docs advise against exiting the process from
+            // `android_main`, but that is what the earlier Android releases of this port did and
+            // it is the only way to finish a close on NativeActivity.
+            std::process::exit(0);
+        }
         Err(e) => log::error!("PhotoCraft failed to run: {e}"),
     }
 }
 
-/// Wraps the real app so the file picker can draw on top of it.
+/// Wraps the real app so the file picker can draw on top of it and sees the platform input the
+/// Android backend does not report.
 ///
 /// The same shape as the web build's `WebShell` (`apps/photocraft-web/src/web.rs`):
 /// `PhotocraftApp` stays untouched, and the platform-specific layer hangs off the
 /// outside. Every trait method is forwarded, so the app sees no difference.
 struct Shell {
-    inner: PhotocraftApp,
+    inner: Box<PhotocraftApp>,
     /// Modifier keys folded back into the frame's events; Android reports none (see `modifiers`).
     modifiers: modifiers::Tracked,
     touch: touch_scroll::TouchScroll,
     pending_launch: Option<intents::LaunchIntent>,
-    shared: Rc<std::cell::RefCell<file_picker::Shared>>,
 }
 
 impl eframe::App for Shell {
@@ -376,7 +447,7 @@ impl eframe::App for Shell {
                 }
             }
         }
-        eframe::App::logic(&mut self.inner, ctx, frame);
+        eframe::App::logic(&mut *self.inner, ctx, frame);
     }
 
     /// Forwarded because `PhotocraftApp` implements it and it is not just cosmetic:
@@ -402,31 +473,38 @@ impl eframe::App for Shell {
         // because the backend never reports Modifiers, so they are still ordinary key
         // presses here (see `clipboard::shortcuts`).
         clipboard::shortcuts(raw);
-        eframe::App::raw_input_hook(&mut self.inner, ctx, raw);
+        eframe::App::raw_input_hook(&mut *self.inner, ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        eframe::App::ui(&mut self.inner, ui, frame);
+        eframe::App::ui(&mut *self.inner, ui, frame);
         // After the app, so the picker floats above the editor.
-        file_picker::draw(ui.ctx(), &self.shared);
+        file_picker::draw(ui.ctx());
         // After the app: this is the one place that sees egui's CopyText before egui-winit
         // consumes it, and puts it on the system clipboard (see `clipboard::publish`).
         clipboard::publish(ui.ctx());
     }
 
+    /// Forwarded for 0.24.6: `on_exit` flushes tool memory and window placements and runs the
+    /// app's `at_exit` hook. It runs inside eframe's `save_and_destroy()` when the close
+    /// request is accepted, before `run_native` returns.
+    fn on_exit(&mut self) {
+        eframe::App::on_exit(&mut *self.inner);
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::App::save(&mut self.inner, storage);
+        eframe::App::save(&mut *self.inner, storage);
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        eframe::App::clear_color(&self.inner, visuals)
+        eframe::App::clear_color(&*self.inner, visuals)
     }
 
     fn persist_egui_memory(&self) -> bool {
-        eframe::App::persist_egui_memory(&self.inner)
+        eframe::App::persist_egui_memory(&*self.inner)
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {
-        eframe::App::auto_save_interval(&self.inner)
+        eframe::App::auto_save_interval(&*self.inner)
     }
 }

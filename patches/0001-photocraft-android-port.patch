@@ -1,20 +1,22 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 860de3aae..36838263f 100644
+index 7b1c0fcf62..1e80df4c91 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -5402,6 +5402,24 @@ dependencies = [
+@@ -6741,6 +6741,26 @@ dependencies = [
   "serde_json",
  ]
  
 +[[package]]
 +name = "photocraft-android"
-+version = "0.23.1"
++version = "0.24.6"
 +dependencies = [
++ "craft",
++ "craft-font-catalog",
++ "craft-image-codecs",
 + "eframe",
 + "egui",
-+ "jni",
++ "jni 0.22.4",
 + "log",
-+ "photocraft-codecs",
 + "photocraft-doc",
 + "photocraft-engine",
 + "photocraft-format",
@@ -26,88 +28,82 @@ index 860de3aae..36838263f 100644
 +
  [[package]]
  name = "photocraft-automation"
- version = "0.23.1"
-@@ -9429,7 +9447,6 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+ version = "0.24.6"
+@@ -7952,8 +7972,6 @@ dependencies = [
+ [[package]]
+ name = "rfd"
+ version = "0.17.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "20dafead71c16a34e1ff357ddefc8afc11e7d51d6d2b9fbd07eaa48e3e540220"
+ dependencies = [
+  "block2 0.6.2",
+  "dispatch2",
+@@ -9932,6 +9950,19 @@ dependencies = [
+  "wayland-scanner",
+ ]
+ 
++[[package]]
++name = "wayland-protocols-plasma"
++version = "0.3.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2b6d8cf1eb2c1c31ed1f5643c88a6e53538129d4af80030c8cabd1f9fa884d91"
++dependencies = [
++ "bitflags 2.13.2",
++ "wayland-backend",
++ "wayland-client",
++ "wayland-protocols",
++ "wayland-scanner",
++]
++
+ [[package]]
+ name = "wayland-protocols-wlr"
+ version = "0.3.12"
+@@ -10655,7 +10686,6 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
  [[package]]
  name = "winit"
  version = "0.30.13"
--source = "git+https://github.com/storytold/winit.git?rev=a517b3846ee8457d84ee4975110bfda6797c44dc#a517b3846ee8457d84ee4975110bfda6797c44dc"
+-source = "git+https://github.com/storytold/winit.git?rev=3fd7ae64762f82a73b78bd24f453f82c4291067d#3fd7ae64762f82a73b78bd24f453f82c4291067d"
  dependencies = [
   "ahash",
   "android-activity",
+@@ -10694,6 +10724,7 @@ dependencies = [
+  "wayland-backend",
+  "wayland-client",
+  "wayland-protocols",
++ "wayland-protocols-plasma",
+  "web-sys",
+  "web-time",
+  "windows-sys 0.52.0",
 diff --git a/Cargo.toml b/Cargo.toml
-index e54a0c59c..48885b6e7 100644
+index 97757c61c3..3ee612913d 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -209,7 +209,7 @@ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev
- eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
- egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
- egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
--winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+@@ -382,4 +382,9 @@ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev
+ eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+ egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+ egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+-winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
 +winit = { path = "vendor/winit" }
- # craft-pdf's vendored Hayro trees: consumers patch the same craft-libs revision (crates/pdf README).
- hayro = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b" }
- hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "6e03f65bf45181db77ba6229716e6624db9eb25b" }
-diff --git a/crates/text/src/fonts.rs b/crates/text/src/fonts.rs
-index 91ba32a49..8357134ee 100644
---- a/crates/text/src/fonts.rs
-+++ b/crates/text/src/fonts.rs
-@@ -973,6 +973,19 @@ fn font_files_of(collection: &mut Collection) -> Vec<std::path::PathBuf> {
-     files
- }
- 
-+/// Extra font directories a shell registers for a platform whose fonts the scan cannot find on
-+/// its own.
-+///
-+/// Android: the app's own USB-visible `Fonts` folder, where a user drops a `.ttf` to install it —
-+/// the same folder the desktop app sets beside its preferences. One-shot (only the first call
-+/// counts) and it must be set before the first scan, so the shell does it before the window opens.
-+static EXTRA_FONT_DIRS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
-+
-+/// Add directories to [`system_font_dirs`]. See [`EXTRA_FONT_DIRS`].
-+pub fn set_extra_font_dirs(dirs: Vec<std::path::PathBuf>) {
-+    let _ = EXTRA_FONT_DIRS.set(dirs);
-+}
-+
- #[cfg(not(target_arch = "wasm32"))]
- pub(crate) fn system_font_dirs() -> Vec<std::path::PathBuf> {
-     use std::path::PathBuf;
-@@ -1005,6 +1018,20 @@ pub(crate) fn system_font_dirs() -> Vec<std::path::PathBuf> {
-             v.push(h.join(".fonts"));
-         }
-     }
-+    // Android takes the Linux branch above — `cfg!(target_os = "macos")` and `"windows"` are both
-+    // false there — and not one of those paths exists on a tablet, so the scan would find no
-+    // system fonts at all and every document set in the device's own typeface would fall back.
-+    // The system's font folders are these; missing ones are skipped as usual.
-+    if cfg!(target_os = "android") {
-+        v.push(PathBuf::from("/system/fonts"));
-+        v.push(PathBuf::from("/product/fonts"));
-+        v.push(PathBuf::from("/system_ext/fonts"));
-+        v.push(PathBuf::from("/vendor/fonts"));
-+    }
-+    // Fonts the shell registered for this platform (Android: the app's own Fonts folder).
-+    if let Some(extra) = EXTRA_FONT_DIRS.get() {
-+        v.extend(extra.iter().cloned());
-+    }
-     v
- }
- 
++# rfd has no Android backend at all (its `backend.rs` compiles no module for the target), so
++# the stock crate fails to build for aarch64-linux-android (pulled in by craft-dialogs). `vendor/rfd`
++# is 0.17.2 with one added `#[cfg(target_os = "android")]` backend whose dialogs answer "cancelled";
++# the app draws its own picker there. Desktop builds use the same source unchanged.
++rfd = { path = "vendor/rfd" }
 diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
-index 10b1838ea..9ae18eec6 100644
+index d15d2ca8d5..a13dde8e0b 100644
 --- a/crates/ui-egui/Cargo.toml
 +++ b/crates/ui-egui/Cargo.toml
-@@ -36,7 +36,7 @@ photocraft-codecs = { workspace = true }
- photocraft-psd = { workspace = true }
- egui = { workspace = true }
+@@ -45,7 +45,7 @@ craft-psd = { workspace = true }
+ # here so this crate builds on its own (`cargo test -p photocraft-ui-egui`) and in the browser build.
+ egui = { workspace = true, features = ["serde"] }
  egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 -eframe = { workspace = true, features = ["wgpu", "accesskit", "clipboard"] }
 +eframe = { workspace = true, features = ["wgpu", "clipboard"] }
+ rustc-hash = { workspace = true }
  serde = { workspace = true }
  serde_json = { workspace = true }
- log = { workspace = true }
-@@ -50,6 +50,15 @@ base64 = "0.23"
- flate2 = { workspace = true }
+@@ -58,11 +58,28 @@ roxmltree = "0.21"
+ unicode-normalization = "0.1"
  web-time = { workspace = true }
  
 +# Screen-reader support (accesskit) is desktop-only. eframe rejects the feature
@@ -119,6 +115,20 @@ index 10b1838ea..9ae18eec6 100644
 +[target.'cfg(not(target_os = "android"))'.dependencies]
 +eframe = { workspace = true, features = ["accesskit"] }
 +
++# The system's trash (`craft::platform::trash` via the `trash` crate): desktop only, since `trash`
++# does not build for `target_os = "android"`.
++[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
++craft = { workspace = true, features = ["platform-trash"] }
++
  [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
- # Floating panels open in their own OS windows on the desktop; the web keeps them in the page.
- craft-ui = { workspace = true, features = ["native-windows"] }
+ # `FilePanels::pump_with`: rfd's folder picker and file paths exist on native only. Agents in the
+ # open window (`craft::automation::agents`: the link, the launcher's switch, the Agents page) too.
+ # RAW Develop's Done moves raws marked for deletion to the system's trash (`platform-trash`).
+-craft = { workspace = true, features = ["dialogs", "update", "automation-agents", "platform-trash"] }
++# `platform-trash` is added for desktop builds in the table below: it pulls the `trash` crate,
++# which has no Android backend (its `platform` module is cfg'd out for Android). The Android
++# port leaves `Services::trash` unset.
++craft = { workspace = true, features = ["dialogs", "update", "automation-agents"] }
+ rayon = { workspace = true }
+ # Safe native UI-language APIs (Windows/macOS); no subprocess or web dependency.
+ sys-locale = "=0.3.2"

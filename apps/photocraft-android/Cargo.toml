@@ -35,9 +35,15 @@ egui = { workspace = true }
 photocraft-io = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-codecs = { workspace = true }
-# Only for `fonts::set_extra_font_dirs`: registering the app's own Fonts folder, where a user
-# installs a font by dropping a file in over USB.
+# Registering Android's system fonts and the app's USB-visible Fonts folder with the
+# process-wide font catalog (the text crate's `installed_catalog`).
 photocraft-text = { workspace = true }
+craft-font-catalog = { workspace = true }
+# The craft facade: `craft::host::Files` (the file service this shell implements), the
+# settings store (`craft::settings`) and the window-frame policy (`craft::window`). This
+# is the same craft rev the rest of the tree already builds; the port only needs it as a
+# direct dependency to name those types.
+craft = { workspace = true, features = ["settings", "window"] }
 log = { workspace = true }
 
 # Unconditional, not target-gated: the android-* features are inert on other
